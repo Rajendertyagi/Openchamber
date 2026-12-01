@@ -488,7 +488,11 @@ branching to three sessions (`lead`) in the one-line row's chevron slot, the way
 sits in a group header: the title starts where every row's title starts, and
 with workers under it the mark gives way to the chevron on hover or focus
 (`SessionLeadSlot`); on touch the mark stays and a tap on it still toggles.
-Two-line rows show the mark with the row's marks, the phone beside the title.
+Two-line rows show the mark on the first line right before the title
+(`titleMark` of `SessionTimelineRowBody`), as the session tab does, and moves
+the title's hover mask in by its width (`--oc-actions-inset`). The
+phone's row (`MobileSessionRow`) puts it right before the title too, in its
+one-line and detailed layouts alike.
 The row's states are any session's: no count of workers. A lead starts from
 New lead (a draft with its own welcome heading): in the project menu, and in
 the menu of the project's "+" (right click on desktop, long press on the
@@ -541,9 +545,14 @@ unchanged so ordinary session updates do not invalidate project sections.
   overview in the menu always reaches it. A fusion that starts while the
   overview is shown opens at once (`RunOverview`). The run's row is selected
   while its overview is open or, with no overview, while one of its members is
-  the current session. While an overview is open, session and worktree rows do
-  not show the session it covers as selected, and clicking a worktree or draft
-  row closes it (`closeMainSurfaces`), as a session row does.
+  the current session. While an overview or any other page covers the chat
+  (Archive, Stats, an extension page, everything `isChatCoveredByPage` lists),
+  session, worktree, run, draft and search result rows do not show the session
+  or draft under it as selected, so only the page's row is; closing the page
+  gives the selection back. On the phone and tablet only the run overview
+  counts: an extension page opens there as a sheet over the chat, whose
+  header still names the session, so the row stays selected. Clicking a worktree or draft row closes it
+  (`closeMainSurfaces`), as a session row does.
 - A row in rename keeps its height: the virtual list's 1px margins target
   `data-session-row-box`, which the session row and both rename containers
   carry (`data-session-row` stays on the normal row only, for Shift range
