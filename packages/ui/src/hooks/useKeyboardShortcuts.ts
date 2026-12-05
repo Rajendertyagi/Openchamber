@@ -358,7 +358,13 @@ export const useKeyboardShortcuts = () => {
     config.setProvider(next.providerID);
     config.setModel(next.modelID);
     const sessionId = useSessionUIStore.getState().currentSessionId;
-    if (sessionId) useSelectionStore.getState().pickSessionModel(sessionId, next.providerID, next.modelID);
+    if (sessionId) {
+      const selection = useSelectionStore.getState();
+      selection.saveSessionModelSelection(sessionId, next.providerID, next.modelID);
+      const agentName = selection.getSessionAgentSelection(sessionId) || config.currentAgentName;
+      if (agentName) selection.saveAgentModelForSession(sessionId, agentName, next.providerID, next.modelID);
+      selection.pickSessionModel(sessionId, next.providerID, next.modelID);
+    }
     state.addRecentModel(next.providerID, next.modelID);
     state.setLastSelectedModel(next.providerID, next.modelID);
   }
@@ -510,7 +516,7 @@ export const useKeyboardShortcuts = () => {
             screenWidth: window.innerWidth,
             tabs: panel?.tabs ?? [],
             sourceControlConnected: Object.values(useSourceControlAuthStore.getState().entries).some((entry) => entry.status?.status === 'connected'),
-            workflowsShown: isWorkflowsSurfaceShown(panel?.tabs ?? [], effectiveDirectory),
+            workflowsShown: isWorkflowsSurfaceShown(effectiveDirectory),
             receivedPagesShown: hasReceivedPages(useReceivedPagesStore.getState()),
             subagentsShown: isSubagentsSurfaceShown(childStores),
             extras: enabledGuestSurfaces(useGuestsStore.getState().guests, getRuntimeUrlResolver().authenticatedAsset),

@@ -1,12 +1,13 @@
 import type { StoreApi } from "zustand"
 import type { Message, Part } from "@/lib/opencode/model"
+import { historyPartImageBytes } from "@/lib/opencode/history-image"
 import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { afterDelay } from "@/lib/timing/afterDelay"
 import { reportStartupContentReady } from "@/lib/startupContentSignal"
 import { isOpencodeNotFound } from "@/lib/opencode/client"
 import { isLocationNotFoundError } from "@/lib/opencode/location-errors"
 import type { DirectoryStore } from "./child-store"
-import { isPendingInboxMessage } from "./optimistic"
+import { isPendingInboxMessage, isUnechoedOptimistic } from "./optimistic"
 import { getInitialPageSize } from "./session-message-loader"
 import {
   type CachedTranscriptRecord,
@@ -53,7 +54,7 @@ async function seedFromCache({ store, loader, target, isCurrent }: SeedRequest):
 }
 
 const isSettled = (message: Message): boolean => {
-  if (isPendingInboxMessage(message)) return false
+  if (isPendingInboxMessage(message) || isUnechoedOptimistic(message)) return false
   if (message.role === "assistant") return message.time.completed !== undefined
   if (message.role === "shell") return message.status !== "running"
   if (message.role === "compaction") return message.status !== "running"
@@ -84,6 +85,19 @@ const tailStart = (messages: readonly Message[], turns: number, records: number)
   return start
 }
 
+const fitsTranscriptCache = (records: readonly CachedTranscriptRecord[]): boolean => {
+  let attachmentChars = 0
+  let binaryBytes = 0
+  for (const { parts } of records) {
+    for (const part of parts) {
+      if (part.type === "file") attachmentChars += part.url?.length ?? 0
+      binaryBytes += historyPartImageBytes(part)
+      if (attachmentChars + binaryBytes > CACHED_MAX_CHARS) return false
+    }
+  }
+  return JSON.stringify(records).length + binaryBytes <= CACHED_MAX_CHARS
+}
+
 export function buildCachedTranscript(
   state: Pick<DirectoryStore, "message" | "part" | "session_status">,
   sessionID: string,
@@ -94,7 +108,7 @@ export function buildCachedTranscript(
   const firstPage = getInitialPageSize()
   for (let turns = CACHED_USER_TURNS; turns >= 1; turns = turns === 1 ? 0 : Math.ceil(turns / 2)) {
     const records = messages.slice(tailStart(messages, turns, turns === CACHED_USER_TURNS ? firstPage : 0)).map((info) => ({ info, parts: state.part[info.id] ?? [] }))
-    if (JSON.stringify(records).length <= CACHED_MAX_CHARS) return records
+    if (fitsTranscriptCache(records)) return records
   }
   return "too-large"
 }

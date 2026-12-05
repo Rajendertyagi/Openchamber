@@ -4,7 +4,9 @@ import { gatekeeperStandardLibraryRule } from "./rules/gatekeeper-standard-libra
 import { noAppImportsInOpencodeRule } from "./rules/no-app-imports-in-opencode.ts";
 import { noCommentsRule } from "./rules/no-comments.ts";
 import { noCrossRuntimeImportsRule } from "./rules/no-cross-runtime-imports.ts";
+import { noDirectSimpleGitRule } from "./rules/no-direct-simple-git.ts";
 import { noEffectsInComponentsRule } from "./rules/no-effects-in-components.ts";
+import { noFocusWithinRevealRule } from "./rules/no-focus-within-reveal.ts";
 import { noModuleMocksInTestsRule } from "./rules/no-module-mocks-in-tests.ts";
 import { noOpendirRule } from "./rules/no-opendir.ts";
 import { noPhysicalSidesRule } from "./rules/no-physical-sides.ts";
@@ -31,7 +33,9 @@ const openchamberPlugin = eslintCompatPlugin({
     "no-app-imports-in-opencode": noAppImportsInOpencodeRule,
     "no-comments": noCommentsRule,
     "no-cross-runtime-imports": noCrossRuntimeImportsRule,
+    "no-direct-simple-git": noDirectSimpleGitRule,
     "no-effects-in-components": noEffectsInComponentsRule,
+    "no-focus-within-reveal": noFocusWithinRevealRule,
     "no-module-mocks-in-tests": noModuleMocksInTestsRule,
     "no-opendir": noOpendirRule,
     "no-physical-sides": noPhysicalSidesRule,

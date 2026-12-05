@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import type { MessagePage } from "@/lib/opencode/client"
+import { translateWireEvent } from "@/lib/opencode/events"
 import { projectInboxMessage, type InboxMessageItem } from "@/lib/opencode/projection"
 import { isWaitingSteer, type Message, type Part, type Session, type UserMessage } from "@/lib/opencode/model"
 import { ChildStoreManager } from "./child-store"
+import { applyDirectoryEvent } from "./event-reducer"
 import { SessionMessageLoader, type SessionMessagePageSource } from "./session-message-loader"
+import { clearSessionPrefetch, setSessionPrefetch } from "./session-prefetch-cache"
 import { olderMessagesCursor } from "@/lib/opencode/messageCursor"
 import {
   createFirstVisibleSessionPerformanceTracker,
@@ -243,6 +246,45 @@ describe("SessionMessageLoader", () => {
     expect(loader.getSnapshot(target).status).toBe("ready")
     expect(loader.coversHistory(target)).toBe(true)
     expect(store.getState().message[target.sessionID]).toEqual([prompt.info, notice])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("coverage recorded by a previous run does not hide a transcript rebuilt from one live event", async () => {
+    const target = { directory: "/stale-coverage", sessionID: "session-stale-coverage" }
+    const history = [
+      createRecord(target.sessionID, "prompt", 1),
+      createRecord(target.sessionID, "answer", 2, "assistant"),
+    ]
+    let calls = 0
+    const { childStores, loader } = createLoader(async () => {
+      calls += 1
+      return response(history)
+    })
+    // A previous run recorded coverage, but its messages did not survive the store reset.
+    setSessionPrefetch({
+      directory: target.directory,
+      sessionID: target.sessionID,
+      limit: history.length,
+      complete: true,
+      runtimeKey: "runtime-a",
+    })
+    const store = childStores.ensureChild(target.directory, { bootstrap: false })
+    const liveStep: Message = {
+      id: "live-step", sessionID: target.sessionID, role: "assistant",
+      time: { created: 3 }, agent: "build", providerID: "test", modelID: "test",
+    }
+    store.setState({ message: { [target.sessionID]: [liveStep] } })
+
+    expect(loader.coversHistory(target)).toBe(false)
+    await loader.ensure(target, { reason: "navigation" })
+
+    expect(calls).toBe(1)
+    expect(store.getState().message[target.sessionID].map((message) => message.id)).toEqual([
+      "prompt", "answer", "live-step",
+    ])
+    expect(loader.coversHistory(target)).toBe(true)
+    clearSessionPrefetch(target.directory, [target.sessionID], "runtime-a")
     loader.dispose()
     childStores.disposeAll()
   })
@@ -573,6 +615,57 @@ describe("SessionMessageLoader", () => {
     expect(store.getState().message[target.sessionID]).toEqual([live])
     loader.dispose()
     childStores.disposeAll()
+  })
+
+  for (const { name, moved, pending } of [
+    { name: "a same-time delivery survives enqueue replay and gains its skills from history", moved: false },
+    { name: "a moved prompt stays settled above a reply received during the history read", moved: true },
+    { name: "history places a moved steer after replies that preceded its delivery", moved: true, pending: true },
+  ]) test(name, async () => {
+    const target = { directory: "/repo/app", sessionID: "ses_1" }
+    const { sessionID } = target
+    const delivered: UserMessage = { id: "msg_u", role: "user", sessionID, time: { created: 30 } }
+    const local: UserMessage = pending ? { ...delivered, time: { created: 10 }, pending: true, steer: true } : { ...delivered }
+    const prior = createRecord(sessionID, "msg_prior", 20, "assistant")
+    const reply = createRecord(sessionID, "msg_a", 50, "assistant")
+    const skills = [{ id: "demo", name: "Demo" }]
+    const page = deferred<MessagePage>()
+    const started = deferred<void>()
+    const { childStores, loader } = createLoader(async () => { started.resolve(); return page.promise })
+    const source = moved ? { ...target, directory: "/repo" } : target
+    loader.optimisticAdd({ ...source, message: local, parts: [] })
+    loader.initializeCreatedSession(target)
+    const store = childStores.getChild(target.directory)!
+    if (moved) {
+      loader.invalidateSession(source)
+      store.setState({ message: { [sessionID]: pending ? [local, prior.info, reply.info] : [local] } })
+    } else {
+      applyDirectoryEvent(store.getState(), { type: "message.patched", properties: { sessionID, messageID: local.id, patch: { time: { created: 30 } } } })
+    }
+
+    const replayEnqueue = () => {
+      for (const event of translateWireEvent({
+        id: "evt_enqueue", type: "session.inbox.enqueued", created: 20, location: { directory: target.directory },
+        durable: { aggregateID: sessionID, seq: 1, version: 1 },
+        data: { sessionID, inboxID: local.id, item: { type: "user", delivery: "queue", payload: { text: "hello", skills } } },
+      })) applyDirectoryEvent(store.getState(), event)
+    }
+
+    const loading = loader.refreshTail(target, 30)
+    await started.promise
+    if (!pending) applyDirectoryEvent(store.getState(), { type: "message.updated", properties: { info: reply.info } })
+    if (!moved) replayEnqueue()
+    const duringRead = [...store.getState().message[sessionID]]
+    const record = { info: pending ? delivered : { ...delivered, skills }, parts: [] }
+    page.resolve(response(!moved || pending ? [record, reply] : [record]))
+    await loading
+
+    if (moved && !pending) replayEnqueue()
+    const visible = store.getState().message[sessionID]
+    loader.dispose()
+    childStores.disposeAll()
+    if (!moved) expect(duringRead).toEqual([delivered, reply.info])
+    expect(visible).toEqual([...(pending ? [prior.info] : []), record.info, reply.info])
   })
 
   test("preserves complete history coverage across a tail refresh", async () => {

@@ -5,6 +5,7 @@ import { olderMessagesCursor } from "@/lib/opencode/messageCursor"
 import type { ChildStoreManager, DirectoryStore } from "./child-store"
 import { retry } from "./retry"
 import {
+  createOptimisticItem,
   dropShadowsOutsidePage,
   idsOutsideInbox,
   inboxCandidateIDs,
@@ -89,7 +90,7 @@ type LoadPerformanceDetails = {
 export type SessionMessagePageSource = {
   getSessionMessages(
     id: string,
-    options?: { limit?: number; cursor?: string; order?: "asc" | "desc"; partShells?: boolean },
+    options?: { limit?: number; cursor?: string; order?: "asc" | "desc"; partShells?: boolean; coldWindow?: boolean },
     directory?: string | null,
   ): Promise<MessagePage>
   getSessionInbox?(id: string, directory?: string | null): Promise<readonly PendingInboxMessage[]>
@@ -597,8 +598,7 @@ export class SessionMessageLoader {
   optimisticAdd(input: SessionMessageTarget & { message: Message; parts: Part[] }): void {
     const target = this.normalizeTarget(input)
     if (!target) return
-    const entry = this.getEntry(target)
-    entry.optimistic.set(input.message.id, { message: input.message, parts: filterIdentifiedParts(input.parts) })
+    this.getEntry(target).optimistic.set(input.message.id, createOptimisticItem(input.message, filterIdentifiedParts(input.parts)))
     const store = this.childStores.ensureChild(target.directory, { bootstrap: false })
     const current = store.getState()
     const messages = current.message[target.sessionID] ? [...current.message[target.sessionID]] : []
@@ -710,8 +710,6 @@ export class SessionMessageLoader {
       snapshot: prefetched
         ? {
             ...createDefaultState(),
-            status: "ready",
-            resolved: true,
             limit: prefetched.limit,
             cursor: prefetched.cursor,
             complete: prefetched.complete,
@@ -817,7 +815,7 @@ export class SessionMessageLoader {
     const candidates = foreground ? inboxCandidateIDs(held, entry.optimistic) : []
     const settled = candidates.length > 0 ? await this.readSettledIDs(target, candidates) : []
     if (candidates.length > 0 && !isCurrent()) return
-    const firstPage = await this.fetchPage(target, firstLimit, undefined, "initial-page", performance)
+    const firstPage = await this.fetchPage(target, firstLimit, undefined, "initial-page", performance, wholeWindow)
     if (!isCurrent()) return
     const extended = await this.extendWindow(target, firstPage, coldNavigation
       ? { isSatisfied: (window) => hasInitialTurns(window.session), targetTurns: INITIAL_USER_TURNS }
@@ -900,7 +898,7 @@ export class SessionMessageLoader {
     requestedLimit: number,
     cursor?: string,
     caller: "initial-page" | "older" | "refresh" = "initial-page",
-    performance?: LoadPerformanceDetails,
+    performance?: LoadPerformanceDetails, coldWindow?: boolean,
   ): Promise<FetchedPage> {
     const limit = Math.min(Math.max(1, requestedLimit), MAX_MESSAGE_PAGE_SIZE)
     const finishPagePerformance = startSessionLoadPerformanceEvent({
@@ -914,7 +912,7 @@ export class SessionMessageLoader {
     try {
       const page = await retry(async () => {
         attempts += 1
-        return this.sdk.getSessionMessages(target.sessionID, { limit, cursor, partShells: true }, target.directory)
+        return this.sdk.getSessionMessages(target.sessionID, { limit, cursor, partShells: true, coldWindow }, target.directory)
       })
       const records = page.items.filter((record) => Boolean(record?.info?.id))
       recordCount = records.length

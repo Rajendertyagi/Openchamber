@@ -110,7 +110,8 @@ loading session, an expanded composer and a pinned chat show the dock as
 before.
 
 On a phone the dock's body is clamped to the room above the keyboard
-(`useMobileAutocompleteMaxHeight`). iOS Safari raises the keyboard after the
+(`useMobileAutocompleteMaxHeight`), up to the top of `<main>`; the lead
+digest bound is `/btw`'s alone. iOS Safari raises the keyboard after the
 answer box takes focus, so the clamp shrinks the body under a box Safari has
 already revealed, and Safari does not reveal it again until the first
 keystroke. The dock therefore scrolls the focused field back into view
@@ -570,9 +571,9 @@ session works, the status row's height) through
 `--scroll-shadow-end-inset`, so a row that
 does reach the composer, as the newest lines of a live reply do while the
 follow glide is still catching up, dissolves above the box instead of being
-cut in half by its top edge. That inset applies only while a reply streams
+cut in half by its top edge. That inset applies only while a reply streams or the session retries,
 and the view follows it (`data-live-tail` on the chat column, set by
-`ChatContainer` from the timeline's `isFollowingProgrammatically`: no
+`ChatContainer` from the session status and the timeline's `isFollowingProgrammatically`: no
 scroll-to-bottom pill and no reader gesture); at rest and while the reader scrolls history the rows slide
 under the composer, which is what makes the composer read as
 floating. There the end fade is longer instead (`--scroll-shadow-end-size`):
@@ -2048,11 +2049,21 @@ the frame's gap. Flex layout leaves the list the space remaining after the heade
 and hint; it has no minimum height that can push the search field above the chat.
 
 In session scope the composer merges two sources, oldest first: the visible
-transcript's user prompts (`useUserMessageHistory` in `sync-context.tsx`), so
+transcript's user prompts (`useTranscriptHistory` in `sync-context.tsx`), so
 sessions that predate the persisted store still recall, and the persisted
 session bucket, which adds attachments and keeps prompts a revert hid from the
 timeline. A prompt present in both collapses to the persisted entry. Global
-scope reads the persisted runtime bucket only.
+scope reads the persisted runtime bucket only. Shell mode never browses that
+list: it recalls the transcript's shell commands alone (`role: 'shell'`
+messages, text from `command`, no attachments), so commands and prompts stay
+apart in both directions. Commands come from the current session's loaded
+transcript only, which includes shell rows a fork copied from its parent; the
+origin of a command is not checked. The navigator identity carries the input mode, so switching modes
+resets the recall cursor instead of pointing it into the other list.
+`useComposerHistoryValues` rebuilds the browsed values only when the active
+mode's list changes: recall compares attachments by reference, so rebuilding
+the prompt values when a shell command arrives would move the cursor and drop
+an edit to a recalled prompt.
 
 ## BTW composer
 
@@ -2341,6 +2352,20 @@ guessing: `bun run profile:ios frames` records where the composer, its riders
 and the transcript stand on every frame of a keyboard open, and
 `profile:ios keyboard` times tap to keyboard. The simulator's timing is the
 Mac's, not the phone's.
+
+### Why the focused browser pin measures the composer slot
+
+On mobile draft pages and in Android browser chats, the focused normal-height
+form takes the horizontal overlap of its live `[data-composer-slot]` and the
+visual viewport. The slot still follows the column after the form becomes fixed,
+when measuring the form would read back its last pinned width. The viewport alone
+cannot account for the column's edges. Both measurements use physical horizontal
+coordinates in either direction.
+
+The form stays in normal flow until the overlap has usable width. Once pinned,
+a transient empty overlap keeps the last usable horizontal bounds, and vertical
+tracking continues. The pin applies both horizontal bounds before measuring
+height so the vertical position accounts for text rewrapping.
 
 ## Run in parallel
 
