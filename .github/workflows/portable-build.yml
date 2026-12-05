@@ -20,23 +20,41 @@ jobs:
       APP_NAME: OpenChamber
       ARCH: x64
       PLATFORM: win
-      BUN_VERSION: "1.4.4"
+      # Matches "packageManager": "bun@1.4.5" in the current repo package.json
+      # (latest bun release is 1.4.5)
+      BUN_VERSION: "1.4.5"
+      # Match the official Windows desktop build (upstream windows-signed-build.yml)
+      OPENCHAMBER_TARGET_ARCH: ${{ env.ARCH }}
       ELECTRON_CACHE: ${{ github.workspace }}\.cache\electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}\.cache\electron-builder
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Bun (pin 1.4.4)
-        uses: oven-sh/setup-bun@v2
+      - name: Setup Bun (pin 1.4.5)
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
+
+      - name: Cache Bun install store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
+
+      - name: Verify Bun version
+        shell: bash
+        run: |
+          echo "bun --version:"
+          bun --version
 
       - name: Install dependencies
         shell: bash
@@ -44,7 +62,7 @@ jobs:
 
       - name: Cache native prebuilds
         id: cache-native
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules/node-pty/build
@@ -52,46 +70,34 @@ jobs:
           key: native-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
 
       - name: Cache bundled OpenCode server native packages
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/electron/.cache/opencode-server
           key: opencode-server-${{ runner.os }}-${{ env.ARCH }}-${{ hashFiles('packages/electron/package.json') }}
+
+      # --- Build sequence mirrors upstream windows-signed-build.yml ---
 
       - name: Build web assets
         working-directory: packages/electron
         run: bun run build:web-assets
 
-      - name: Prepare bundled OpenCode server and native deps
+      - name: Prepare OpenCode server, ripgrep and notifier
         working-directory: packages/electron
         shell: bash
         run: |
           bun run prepare:opencode-server
           bun run verify:opencode-server
           bun run prepare:ripgrep
-
-      - name: Install Rust (for the notifier)
-        shell: pwsh
-        run: |
-          curl -sSf https://sh.rustup.rs | Set-Content rustup-init.sh
-          & bash rustup-init.sh -y --profile minimal
-          & bash -c "source $HOME/.cargo/env && rustup target add x86_64-pc-windows-msvc"
-
-      - name: Build notifier
-        working-directory: packages/electron
-        shell: bash
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
           bun run build:notifier
 
       - name: Bundle main process
         working-directory: packages/electron
         run: bun run bundle:main
 
-      - name: Rebuild native modules (skip on prebuild cache hit)
-        if: steps.cache-native.outputs.cache-hit != 'true'
+      - name: Rebuild native modules
         working-directory: packages/electron
         shell: bash
-        run: bun run rebuild:native
+        run: node ./scripts/rebuild-native.mjs
 
       - name: Package portable build
         working-directory: packages/electron
@@ -99,6 +105,8 @@ jobs:
         run: |
           node ./scripts/package.mjs --dir --${{ env.PLATFORM }} --${{ env.ARCH }} --publish=never
           bun run verify:opencode-server:packaged
+
+      # --- Portable-folder-specific steps ---
 
       - name: Force close running build binaries
         shell: pwsh
@@ -154,7 +162,7 @@ jobs:
           ls -lh "packages/electron/dist/${{ env.APP_NAME }}" || echo "⚠ Build directory not found"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.APP_NAME }}-portable-${{ env.PLATFORM }}-${{ env.ARCH }}
           path: packages/electron/dist/${{ env.APP_NAME }}
