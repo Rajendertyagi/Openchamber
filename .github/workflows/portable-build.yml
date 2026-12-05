@@ -21,9 +21,6 @@ jobs:
       ARCH: x64
       PLATFORM: win
       BUN_VERSION: "1.4.4"
-      # Pin electron/electron-builder download caches to workspace paths
-      # (electron-builder docs: env var must be absolute; workspace-relative
-      # makes actions/cache save/restore deterministic).
       ELECTRON_CACHE: ${{ github.workspace }}\.cache\electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}\.cache\electron-builder
 
@@ -36,27 +33,10 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Cache Bun install store
-        uses: actions/cache@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
-
-      - name: Verify Bun version
-        shell: bash
-        run: |
-          echo "bun --version:"
-          bun --version
-
-      - name: Cache Electron + electron-builder toolsets
-        uses: actions/cache@v6
-        with:
-          path: |
-            .cache/electron
-            .cache/electron-builder
-          key: eb-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
+          node-version: '26'
 
       - name: Install dependencies
         shell: bash
@@ -71,21 +51,41 @@ jobs:
             node_modules/bun-pty/build
           key: native-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
 
-      - name: Build & prepare (parallel)
+      - name: Cache bundled OpenCode server native packages
+        uses: actions/cache@v6
+        with:
+          path: packages/electron/.cache/opencode-server
+          key: opencode-server-${{ runner.os }}-${{ env.ARCH }}-${{ hashFiles('packages/electron/package.json') }}
+
+      - name: Build web assets
+        working-directory: packages/electron
+        run: bun run build:web-assets
+
+      - name: Prepare bundled OpenCode server and native deps
         working-directory: packages/electron
         shell: bash
         run: |
-          bun run build:web-assets & pid_web=$!
-          (bun run prepare:opencode-server && bun run verify:opencode-server) & pid_cli=$!   # FIXED: -cli renamed to -server upstream
-          bun run prepare:ripgrep & pid_rg=$!
-          bun run bundle:main & pid_bundle=$!
+          bun run prepare:opencode-server
+          bun run verify:opencode-server
+          bun run prepare:ripgrep
 
-          wait $pid_web; s_web=$?
-          wait $pid_cli; s_cli=$?
-          wait $pid_rg; s_rg=$?
-          wait $pid_bundle; s_bundle=$?
-          echo "Parallel tasks: web=$s_web cli=$s_cli ripgrep=$s_rg bundle=$s_bundle"
-          [ $((s_web + s_cli + s_rg + s_bundle)) -eq 0 ] || exit 1
+      - name: Install Rust (for the notifier)
+        shell: pwsh
+        run: |
+          curl -sSf https://sh.rustup.rs | Set-Content rustup-init.sh
+          & bash rustup-init.sh -y --profile minimal
+          & bash -c "source $HOME/.cargo/env && rustup target add x86_64-pc-windows-msvc"
+
+      - name: Build notifier
+        working-directory: packages/electron
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bun run build:notifier
+
+      - name: Bundle main process
+        working-directory: packages/electron
+        run: bun run bundle:main
 
       - name: Rebuild native modules (skip on prebuild cache hit)
         if: steps.cache-native.outputs.cache-hit != 'true'
@@ -98,7 +98,7 @@ jobs:
         shell: bash
         run: |
           node ./scripts/package.mjs --dir --${{ env.PLATFORM }} --${{ env.ARCH }} --publish=never
-          bun run verify:opencode-server:packaged   # FIXED: -cli renamed to -server upstream
+          bun run verify:opencode-server:packaged
 
       - name: Force close running build binaries
         shell: pwsh
