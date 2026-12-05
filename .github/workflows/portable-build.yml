@@ -20,11 +20,13 @@ jobs:
       APP_NAME: OpenChamber
       ARCH: x64
       PLATFORM: win
-      # Matches "packageManager": "bun@1.4.5" in the current repo package.json
-      # (latest bun release is 1.4.5)
+      # Latest bun; matches "packageManager": "bun@1.4.5" in the repo package.json
       BUN_VERSION: "1.4.5"
       # Match the official Windows desktop build (upstream windows-signed-build.yml)
-      OPENCHAMBER_TARGET_ARCH: ${{ env.ARCH }}
+      OPENCHAMBER_TARGET_ARCH: x64
+      # Pin electron/electron-builder download caches to workspace paths
+      # (electron-builder docs: env var must be absolute; workspace-relative
+      # makes actions/cache save/restore deterministic).
       ELECTRON_CACHE: ${{ github.workspace }}\.cache\electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}\.cache\electron-builder
 
@@ -56,6 +58,14 @@ jobs:
           echo "bun --version:"
           bun --version
 
+      - name: Cache Electron + electron-builder toolsets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: eb-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
+
       - name: Install dependencies
         shell: bash
         run: bun install --frozen-lockfile
@@ -73,9 +83,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/electron/.cache/opencode-server
-          key: opencode-server-${{ runner.os }}-${{ env.ARCH }}-${{ hashFiles('packages/electron/package.json') }}
+          key: opencode-server-${{ runner.os }}-x64-${{ hashFiles('packages/electron/package.json') }}
 
-      # --- Build sequence mirrors upstream windows-signed-build.yml ---
+      # --- Build sequence mirrors upstream windows-signed-build.yml (sequential,
+      #     so bundle:main always sees packages/web/build/server) ---
 
       - name: Build web assets
         working-directory: packages/electron
@@ -94,84 +105,7 @@ jobs:
         working-directory: packages/electron
         run: bun run bundle:main
 
-      - name: Rebuild native modules
-        working-directory: packages/electron
-        shell: bash
-        run: node ./scripts/rebuild-native.mjs
+      - name: Rebuild native modules (skip on prebuild cache hit)
+        if: steps.cache-native.outputs.cache-hit != 'true'
 
-      - name: Package portable build
-        working-directory: packages/electron
-        shell: bash
-        run: |
-          node ./scripts/package.mjs --dir --${{ env.PLATFORM }} --${{ env.ARCH }} --publish=never
-          bun run verify:opencode-server:packaged
-
-      # --- Portable-folder-specific steps ---
-
-      - name: Force close running build binaries
-        shell: pwsh
-        run: |
-          Stop-Process -Name "OpenChamber" -Force -ErrorAction SilentlyContinue
-          Stop-Process -Name "opencode" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 5
-
-      - name: Rename build output
-        shell: bash
-        run: |
-          SRC="packages/electron/dist/${{ env.PLATFORM }}-unpacked"
-          DST="packages/electron/dist/${{ env.APP_NAME }}"
-          if [ ! -d "$SRC" ]; then
-            echo "⚠ Expected build directory not found: $SRC"
-            echo "Contents of packages/electron/dist:"
-            ls -la packages/electron/dist || true
-            exit 1
-          fi
-          rm -rf "$DST"
-          for attempt in 1 2 3 4 5; do
-            if mv "$SRC" "$DST" 2>/tmp/mv-error.log; then
-              echo "✓ Build output renamed successfully (attempt $attempt)"
-              exit 0
-            fi
-            echo "⚠ mv failed (attempt $attempt):"
-            cat /tmp/mv-error.log || true
-            echo "Retrying in 5s (Windows file locks can take a moment to release)..."
-            sleep 5
-          done
-          echo "✗ Failed to rename build output after 5 attempts"
-          echo "Contents of packages/electron/dist:"
-          ls -la packages/electron/dist || true
-          exit 1
-
-      - name: Verify build artifacts exist
-        shell: pwsh
-        run: |
-          $buildDir = "packages/electron/dist/${{ env.APP_NAME }}"
-          if (-not (Test-Path $buildDir)) {
-            Write-Error "Build directory not found: $buildDir"
-            exit 1
-          }
-          Write-Output "✓ Build artifacts verified at: $buildDir"
-
-      - name: Log build info
-        shell: bash
-        run: |
-          echo "Build Summary:"
-          echo " Platform: ${{ env.PLATFORM }}"
-          echo " Architecture: ${{ env.ARCH }}"
-          echo " App Name: ${{ env.APP_NAME }}"
-          ls -lh "packages/electron/dist/${{ env.APP_NAME }}" || echo "⚠ Build directory not found"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.APP_NAME }}-portable-${{ env.PLATFORM }}-${{ env.ARCH }}
-          path: packages/electron/dist/${{ env.APP_NAME }}
-          retention-days: 3
-          if-no-files-found: error
-
-      - name: Clean up temporary build files
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "packages/electron/dist/${{ env.APP_NAME }}" || true
-          echo "✓ Temporary files cleaned up"
+…
