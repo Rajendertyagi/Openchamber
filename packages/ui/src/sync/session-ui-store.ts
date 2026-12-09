@@ -589,7 +589,7 @@ const resolveSessionDirectory = (
 
 const activateConfigForDirectory = async (
   directory: string | null | undefined,
-  options?: { preserveManualModel?: boolean },
+  options?: { preserveManualModel?: boolean; keepSelection?: boolean },
 ): Promise<void> => {
   await useConfigStore.getState().activateDirectory(normalizePath(directory), options)
 }
@@ -1245,7 +1245,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const resolvedDir = knownDir ?? fallbackDir
     const isGuessedDir = knownDir === null
     const projectsState = useProjectsStore.getState()
-    const sessionProject = resolvedDir
+    const sessionProject = resolvedDir && !isChatDirectoryPath(resolvedDir)
       ? resolveAdmittedSessionProject(
         id,
         resolvedDir,
@@ -2378,9 +2378,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
   setSessionDirectory: (sessionId, directory) => {
     const normalized = normalizePath(directory)
-    if (sessionId === guessedSelectionSessionId) {
-      guessedSelectionSessionId = null
-    }
+    if (sessionId === guessedSelectionSessionId) guessedSelectionSessionId = null
     if (sessionId === get().currentSessionId) {
       if (normalized && !isSessionAdmitted(normalized) && !nestedLineageProject(sessionId, normalized)) {
         get().setCurrentSession(null)
@@ -2391,9 +2389,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       set({ currentSessionDirectory: normalized })
       setActiveSession(normalized ?? "", sessionId)
       writeRuntimeSessionMemory(runtimeMemoryKey(), { sessionId, directory: normalized })
-      if (moved && normalized && !useConfigStore.getState().providersLoaded) {
+      persistLastActiveSession(runtimeMemoryKey(), { sessionId, directory: normalized })
+      if (moved && normalized && (isSessionAdmitted(normalized) || !useConfigStore.getState().providersLoaded)) {
+        void activateConfigForDirectory(normalized, { keepSelection: true })
         useDirectoryStore.getState().setDirectory(normalized, { showOverlay: false })
-        opencodeClient.setDirectory(normalized)
       }
     }
   },

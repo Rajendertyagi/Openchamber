@@ -221,11 +221,16 @@ the user can want independently:
   `gated-tools.ts`, next to the workflow answer tool's and the deny rules.
 
 Both default to on, are toggled in Settings → General → OpenChamber Tools, and take
-effect in the running OpenCode within a couple of seconds — OpenChamber rewrites
-the managed config file OpenCode watches (see
+effect in the running OpenCode within a couple of seconds: OpenChamber rewrites
+the plugin, whose files OpenCode watches, and the managed config file (see
 `lib/opencode/managed-config-file.js`). Installs where the user's own
-environment sets `OPENCODE_CONFIG` fall back to `OPENCODE_CONFIG_CONTENT` and
-still need a restart for a toggle. Each tool carries only its own actions and
+environment sets `OPENCODE_CONFIG` fall back to `OPENCODE_CONFIG_CONTENT`,
+which is fixed until OpenCode restarts. The plugin is still rewritten there, so
+a toggle applies the same way (checked live on OpenCode 2.3.2). What waits for
+the restart is what only the config lists: whether the plugin folder is loaded
+at all, so the first tool turned on after a start with none and the last one
+turned off, and whether OpenCode's own image and automation tools are off.
+Each tool carries only its own actions and
 only the parameters those actions use, so turning one off removes its inputs
 from the schema rather than leaving them visible. The plugin is injected only
 when OpenChamber launches and owns the OpenCode process, and not at all when
@@ -260,9 +265,20 @@ both settings are `false`.
   wins on a conflict. Rejecting the flattened shape turned a call that plainly
   carried a `url` into "url is required", which reads as a broken tool rather
   than a malformed call. The schema declares the inputs only inside
-  `parameters`, and `additionalProperties: true` at the root lets flattened
-  inputs and unknown fields (a stale `wait` or `timeout`) through to the
-  adapter.
+  `parameters`. The input schema leaves fields open so OpenCode delivers
+  flattened inputs and unknown names to the adapter. The callback checks
+  names for the resolved action and in nested records before dispatching.
+  An error names the refused field and the expected keys. The action still
+  validates values, requirements, and source-specific objects such as wait
+  arguments. Empty fillers (`null`, `""`, `false`, `[]`, `{}`) for unused
+  fields in a tool's shared parameter list remain compatible: some models
+  fill the whole list. A misspelled name still fails, even with an empty
+  value. `secret.run` checks field names before requesting shell approval too.
+  Stale `wait` or `timeout` on session actions still explain how to get a
+  result without waiting inside the call.
+- A new action input needs both its declaration in the tool's shared schema
+  and its name in the action's allowlist. Cover the new field with a valid
+  call so it cannot be documented yet refused.
 
 ### Why scheduling is its own tool and not part of `openchamber`
 
