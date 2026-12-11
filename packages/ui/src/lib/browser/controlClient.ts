@@ -4,6 +4,7 @@ import { subscribeOpenchamberEvents } from '@/lib/openchamberEvents';
 import type { BrowserControlRequestContext } from './controlEvents';
 import { normalizeContextPanelDirectoryKey } from '@/stores/useUIStore';
 import { canDriveBrowserPage } from './hostCapability';
+import { nodeIdOfLocation } from '@/lib/locations/location';
 import {
   isPreferredElsewhere,
   noteBrowserPreferredConnection,
@@ -78,12 +79,14 @@ let closer: BrowserCloser | null = null;
 let activityListener: ((directory: string, tabId: string) => void) | null = null;
 let unsubscribe: (() => void) | null = null;
 
-const claimRequest = async (requestId: string): Promise<boolean> => {
+const claimRequest = async ({ requestId, context, action }: BrowserControlRequest): Promise<boolean> => {
   try {
+    const remote = nodeIdOfLocation(context.directory) !== null;
     const response = await runtimeFetch('/api/browser-control/claim', {
       method: 'POST',
+      directory: remote ? context.directory : null,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId }),
+      body: JSON.stringify(remote ? { requestId, sessionId: context.sessionId, action } : { requestId }),
     });
     if (!response.ok) return false;
     const body = await response.json() as { granted?: boolean };
@@ -93,12 +96,15 @@ const claimRequest = async (requestId: string): Promise<boolean> => {
   }
 };
 
-const postResult = async (requestId: string, outcome: { ok: boolean; data?: unknown; error?: string }): Promise<void> => {
+const postResult = async ({ requestId, context, action }: BrowserControlRequest, outcome: { ok: boolean; data?: unknown; error?: string }): Promise<void> => {
   try {
-    const response = await runtimeFetch('/api/browser-control/result', {
+    const remote = nodeIdOfLocation(context.directory) !== null;
+    const capturesOnMachine = action === 'browser.capture' && remote;
+    const response = await runtimeFetch(capturesOnMachine ? '/api/browser-control/capture-result' : '/api/browser-control/result', {
       method: 'POST',
+      directory: remote ? context.directory : null,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId, ...outcome }),
+      body: JSON.stringify(remote ? { requestId, sessionId: context.sessionId, action, ...outcome } : { requestId, ...outcome }),
     });
     if (!response.ok) {
       console.warn(
@@ -141,6 +147,11 @@ const waitForTab = async (directory: string | null, tabId: string): Promise<Brow
   return null;
 };
 
+const canUseTab = (caller: Caller, tab: RegisteredTab): boolean => {
+  const node = nodeIdOfLocation(caller.directory);
+  return !node || (caller.sessionId !== null && tab.ownerSessionId === caller.sessionId && nodeIdOfLocation(tab.directory) === node);
+};
+
 const defaultTabFor = (caller: Caller): RegisteredTab | null => {
   const visible = [...controllers.values()].find((tab) => tab.visible && (!caller.directory || tab.directory === caller.directory));
   const shown = visible ?? (shownTabId ? exactTab(shownDirectory, shownTabId) : null);
@@ -150,13 +161,13 @@ const defaultTabFor = (caller: Caller): RegisteredTab | null => {
     return onScreen.filter((tab) => 'run' in tab).at(-1) ?? onScreen.at(-1) ?? null;
   }
 
-  if (shown?.ownerSessionId === caller.sessionId) return shown;
-  const owned = registeredTabs().filter((tab) => tab.ownerSessionId === caller.sessionId);
+  if (shown?.ownerSessionId === caller.sessionId && canUseTab(caller, shown)) return shown;
+  const owned = registeredTabs().filter((tab) => tab.ownerSessionId === caller.sessionId && canUseTab(caller, tab));
   const last = lastTabBySession.get(caller.sessionId);
   const own = owned.find((tab) => tab.tabId === last) ?? owned.at(-1);
   if (own) return own;
 
-  return shown?.ownerSessionId === null && (!caller.directory || shown.directory === caller.directory) ? shown : null;
+  return shown?.ownerSessionId === null && canUseTab(caller, shown) && (!caller.directory || shown.directory === caller.directory) ? shown : null;
 };
 
 const viewForTab = async (tab: RegisteredTab): Promise<BrowserController | null> => {
@@ -174,6 +185,7 @@ type ListedTab = { id: string; title: string; url: string; owner: TabOwner; acti
 const listTabs = (caller: Caller): ListedTab[] => {
   const active = defaultTabFor(caller);
   return registeredTabs()
+    .filter((tab) => canUseTab(caller, tab))
     .filter((tab) => !caller.sessionId
       || !caller.directory
       || tab.ownerSessionId === caller.sessionId
@@ -201,6 +213,7 @@ const unknownTabError = (tabId: string): string => (
 );
 
 const noTabForSessionError = (caller: Caller): string => {
+  if (nodeIdOfLocation(caller.directory)) return 'This remote session has no tab of its own. Open a page with browser.open first.';
   const tabs = listTabs(caller);
   const listing = tabs.length > 0
     ? ` Open tabs:\n${tabs.map((tab) => `- ${tab.id}: ${tab.title || 'Untitled'} ${tab.url || '(no URL)'} (opened by ${tab.owner})`).join('\n')}`
@@ -227,7 +240,7 @@ const noSessionCloseError = (): string => (
 );
 
 const answer = (request: BrowserControlRequest, outcome: { ok: boolean; data?: unknown; error?: string }): Promise<void> => (
-  postResult(request.requestId, request.action === 'browser.open' && outcome.ok
+  postResult(request, request.action === 'browser.open' && outcome.ok
     ? { ...outcome, data: Object.assign({}, outcome.data, { drivable: canDriveBrowserPage() }) }
     : outcome)
 );
@@ -238,7 +251,7 @@ const handleCloseRequest = async (
   explicitTabId: string | null,
 ): Promise<void> => {
   if (!caller.sessionId) {
-    if (!await claimRequest(request.requestId)) return;
+    if (!await claimRequest(request)) return;
     await answer(request, { ok: false, error: noSessionCloseError() });
     return;
   }
@@ -248,7 +261,7 @@ const handleCloseRequest = async (
 
   if (tabId === null) {
     await new Promise((resolve) => setTimeout(resolve, UNKNOWN_TAB_CLAIM_DELAY_MS));
-    if (!await claimRequest(request.requestId)) return;
+    if (!await claimRequest(request)) return;
     await answer(request, { ok: false, error: noOwnedTabError() });
     return;
   }
@@ -259,19 +272,19 @@ const handleCloseRequest = async (
     await new Promise((resolve) => setTimeout(resolve, UNKNOWN_TAB_CLAIM_DELAY_MS));
     tab = namedTab(tabId, caller.directory);
     if (!tab) {
-      if (!await claimRequest(request.requestId)) return;
+      if (!await claimRequest(request)) return;
       await answer(request, { ok: false, error: unknownTabError(tabId) });
       return;
     }
   }
 
-  if (tab.ownerSessionId !== caller.sessionId) {
-    if (!await claimRequest(request.requestId)) return;
+  if (tab.ownerSessionId !== caller.sessionId || !canUseTab(caller, tab)) {
+    if (!await claimRequest(request)) return;
     await answer(request, { ok: false, error: notOwnedTabError(tabId) });
     return;
   }
 
-  if (!await claimRequest(request.requestId)) return;
+  if (!await claimRequest(request)) return;
   const closed = closer ? closer(tab.directory, tabId) : false;
   if (!closed) {
     await answer(request, {
@@ -307,7 +320,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
       await new Promise((resolve) => setTimeout(resolve, UNKNOWN_TAB_CLAIM_DELAY_MS));
       tab = namedTab(tabId, caller.directory);
     }
-    if (!await claimRequest(request.requestId)) return;
+    if (!await claimRequest(request)) return;
     if (!tab) {
       await answer(request, { ok: false, error: unknownTabError(tabId) });
       return;
@@ -331,7 +344,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve, claimDelay));
     if (request.action === 'browser.snapshot') target = defaultTabFor(caller);
   }
-  if (!await claimRequest(request.requestId)) return;
+  if (!await claimRequest(request)) return;
 
   try {
     const url = typeof request.parameters.url === 'string' ? request.parameters.url : '';
@@ -416,6 +429,10 @@ const answerFromTab = async (
   tab: RegisteredTab,
   parameters: BrowserControlRequest['parameters'],
 ): Promise<void> => {
+  if (nodeIdOfLocation(caller.directory) && !canUseTab(caller, tab)) {
+    await answer(request, { ok: false, error: 'A remote session can use only browser tabs it opened from its own machine.' });
+    return;
+  }
   const view = await viewForTab(tab);
   await answer(request, view
     ? await runAction(view, caller, request.action, parameters)
