@@ -1,4 +1,4 @@
-name: Portable Build
+ame: Portable Build
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: portable-build-${{ github.ref }}
+  group: "portable-build-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+          key: "bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}"
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
@@ -81,7 +81,7 @@ jobs:
           path: |
             .cache/electron
             .cache/electron-builder
-          key: eb-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
+          key: "eb-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}"
 
       - name: Cache native prebuilds
         id: cache-native
@@ -90,10 +90,174 @@ jobs:
           path: |
             node_modules/node-pty/build
             node_modules/bun-pty/build
-          key: native-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
+          key: "native-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}"
 
       - name: Cache bundled OpenCode server native packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          path: packages/electron/.cache/opencode-server
+          key: "opencode-server-${{ runner.os }}-x64-${{ hashFiles('packages/electron/package.json') }}"
 
-…
+      # --- Build sequence, same order as upstream windows-signed-build.yml and
+      #     the official "package" script in packages/electron/package.json ---
+
+      - name: Build web assets
+        working-directory: packages/electron
+        run: bun run build:web-assets
+
+      - name: Prepare OpenCode server, ripgrep and notifier
+        working-directory: packages/electron
+        shell: bash
+        run: |
+          bun run prepare:opencode-server
+          bun run verify:opencode-server
+          bun run prepare:ripgrep
+          bun run build:notifier
+
+      - name: Bundle main process
+        working-directory: packages/electron
+        run: bun run bundle:main
+
+      - name: Rebuild native modules
+        if: "steps.cache-native.outputs.cache-hit != 'true'"
+        working-directory: packages/electron
+        shell: bash
+        run: node ./scripts/rebuild-native.mjs
+
+      # Prefetch the Electron runtime into ELECTRON_CACHE (with retries) so
+      # electron-builder finds it cached and skips the flaky GitHub download.
+      # Verified against app-builder: ElectronDownloader.Download() returns the
+      # cached file $ELECTRON_CACHE/electron-v<ver>-<platform>-<arch>.zip and
+      # never re-downloads it.
+      - name: Prefetch Electron runtime (retry on transient 504)
+        working-directory: packages/electron
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repoRoot = (Resolve-Path "..\..").Path
+          $candidates = @(
+            "$repoRoot\node_modules\electron\package.json",
+            "node_modules\electron\package.json"
+          )
+          $manifest = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $manifest) {
+            $bunDir = Get-ChildItem -Path "$repoRoot\node_modules\.bun" -Directory -Filter "electron@*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($bunDir) {
+              $candidate = Join-Path $bunDir.FullName "node_modules\electron\package.json"
+              if (Test-Path $candidate) { $manifest = $candidate }
+            }
+          }
+          if (-not $manifest) { Write-Error "electron package.json not found"; exit 1 }
+          $ver = (Get-Content $manifest | ConvertFrom-Json).version
+          $cacheDir = $env:ELECTRON_CACHE
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          $file = "electron-v$ver-win32-x64.zip"
+          $dest = Join-Path $cacheDir $file
+          $url  = "https://github.com/electron/electron/releases/download/v$ver/$file"
+          if (Test-Path $dest -PathType Leaf) {
+            Write-Output "Electron runtime already cached: $dest (version $ver)"
+            exit 0
+          }
+          for ($i = 1; $i -le 5; $i++) {
+            Write-Output "Downloading $url (attempt $i/5)"
+            try {
+              Invoke-WebRequest -Uri $url -OutFile "$dest.part" -UseBasicParsing
+              Move-Item "$dest.part" $dest -Force
+              Write-Output "Cached Electron runtime $file at $dest"
+              exit 0
+            } catch {
+              if (Test-Path "$dest.part") { Remove-Item "$dest.part" -Force }
+              Write-Output "Download failed (attempt $i): $($_.Exception.Message)"
+              if ($i -lt 5) { Start-Sleep -Seconds 20 }
+            }
+          }
+          Write-Error "Could not download Electron runtime after 5 attempts: $url"
+          exit 1
+
+      # Persist the Electron cache even when a later step fails, so the
+      # runtime download only ever happens once.
+      - name: Persist Electron cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: "eb-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}"
+
+      - name: Package portable build
+        working-directory: packages/electron
+        shell: bash
+        run: |
+          node ./scripts/package.mjs --dir --${{ env.PLATFORM }} --${{ env.ARCH }} --publish=never
+          bun run verify:opencode-server:packaged
+
+      # --- Portable-folder-specific steps ---
+
+      - name: Force close running build binaries
+        shell: pwsh
+        run: |
+          Stop-Process -Name "OpenChamber" -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name "opencode" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
+
+      - name: Rename build output
+        shell: bash
+        run: |
+          SRC="packages/electron/dist/${{ env.PLATFORM }}-unpacked"
+          DST="packages/electron/dist/${{ env.APP_NAME }}"
+          if [ ! -d "$SRC" ]; then
+            echo "Expected build directory not found: $SRC"
+            echo "Contents of packages/electron/dist:"
+            ls -la packages/electron/dist || true
+            exit 1
+          fi
+          rm -rf "$DST"
+          for attempt in 1 2 3 4 5; do
+            if mv "$SRC" "$DST" 2>/tmp/mv-error.log; then
+              echo "Build output renamed successfully (attempt $attempt)"
+              exit 0
+            fi
+            echo "mv failed (attempt $attempt):"
+            cat /tmp/mv-error.log || true
+            echo "Retrying in 5s..."
+            sleep 5
+          done
+          echo "Failed to rename build output after 5 attempts"
+          echo "Contents of packages/electron/dist:"
+          ls -la packages/electron/dist || true
+          exit 1
+
+      - name: Verify build artifacts exist
+        shell: pwsh
+        run: |
+          $buildDir = "packages/electron/dist/${{ env.APP_NAME }}"
+          if (-not (Test-Path $buildDir)) {
+            Write-Error "Build directory not found: $buildDir"
+            exit 1
+          }
+          Write-Output "Build artifacts verified at: $buildDir"
+
+      - name: Log build info
+        shell: bash
+        run: |
+          echo "Build Summary:"
+          echo " Platform: ${{ env.PLATFORM }}"
+          echo " Architecture: ${{ env.ARCH }}"
+          echo " App Name: ${{ env.APP_NAME }}"
+          ls -lh "packages/electron/dist/${{ env.APP_NAME }}" || echo "Build directory not found"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: "${{ env.APP_NAME }}-portable-${{ env.PLATFORM }}-${{ env.ARCH }}"
+          path: "packages/electron/dist/${{ env.APP_NAME }}"
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Clean up temporary build files
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "packages/electron/dist/${{ env.APP_NAME }}" || true
+          echo "Temporary files cleaned up"
