@@ -88,6 +88,8 @@ jobs:
           path: packages/electron/.cache/opencode-server
           key: opencode-server-${{ runner.os }}-x64-${{ hashFiles('packages/electron/package.json') }}
 
+      # --- Build sequence mirrors upstream windows-signed-build.yml ---
+
       - name: Build web assets
         working-directory: packages/electron
         run: bun run build:web-assets
@@ -111,77 +113,8 @@ jobs:
         shell: bash
         run: node ./scripts/rebuild-native.mjs
 
-      - name: Package portable build
-        working-directory: packages/electron
-        shell: bash
-        run: |
-          node ./scripts/package.mjs --dir --${{ env.PLATFORM }} --${{ env.ARCH }} --publish=never
-          bun run verify:opencode-server:packaged
+      # Pre-download the Electron runtime into ELECTRON_CACHE so electron-builder
+      # finds it cached and skips the flaky GitHub download (504s). Verified against
+      # app-builder: ElectronDownloader.Download() returns the cached file at
 
-      - name: Force close running build binaries
-        shell: pwsh
-        run: |
-          Stop-Process -Name "OpenChamber" -Force -ErrorAction SilentlyContinue
-          Stop-Process -Name "opencode" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 5
-
-      - name: Rename build output
-        shell: bash
-        run: |
-          SRC="packages/electron/dist/${{ env.PLATFORM }}-unpacked"
-          DST="packages/electron/dist/${{ env.APP_NAME }}"
-          if [ ! -d "$SRC" ]; then
-            echo "Expected build directory not found: $SRC"
-            echo "Contents of packages/electron/dist:"
-            ls -la packages/electron/dist || true
-            exit 1
-          fi
-          rm -rf "$DST"
-          for attempt in 1 2 3 4 5; do
-            if mv "$SRC" "$DST" 2>/tmp/mv-error.log; then
-              echo "Build output renamed successfully (attempt $attempt)"
-              exit 0
-            fi
-            echo "mv failed (attempt $attempt):"
-            cat /tmp/mv-error.log || true
-            echo "Retrying in 5s..."
-            sleep 5
-          done
-          echo "Failed to rename build output after 5 attempts"
-          echo "Contents of packages/electron/dist:"
-          ls -la packages/electron/dist || true
-          exit 1
-
-      - name: Verify build artifacts exist
-        shell: pwsh
-        run: |
-          $buildDir = "packages/electron/dist/${{ env.APP_NAME }}"
-          if (-not (Test-Path $buildDir)) {
-            Write-Error "Build directory not found: $buildDir"
-            exit 1
-          }
-          Write-Output "Build artifacts verified at: $buildDir"
-
-      - name: Log build info
-        shell: bash
-        run: |
-          echo "Build Summary:"
-          echo " Platform: ${{ env.PLATFORM }}"
-          echo " Architecture: ${{ env.ARCH }}"
-          echo " App Name: ${{ env.APP_NAME }}"
-          ls -lh "packages/electron/dist/${{ env.APP_NAME }}" || echo "Build directory not found"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.APP_NAME }}-portable-${{ env.PLATFORM }}-${{ env.ARCH }}
-          path: packages/electron/dist/${{ env.APP_NAME }}
-          retention-days: 3
-          if-no-files-found: error
-
-      - name: Clean up temporary build files
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "packages/electron/dist/${{ env.APP_NAME }}" || true
-          echo "Temporary files cleaned up"
+…
