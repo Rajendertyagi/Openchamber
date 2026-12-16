@@ -60,17 +60,14 @@ jobs:
         run: |
           # Fail fast with a clear message when an upstream merge renames a
           # build script, instead of dying deep inside electron-builder.
-          node -e "
-            const p = require('./package.json');
-            const need = ['build:web-assets','prepare:opencode-server','verify:opencode-server','prepare:ripgrep','build:notifier','bundle:main','rebuild:native','verify:opencode-server:packaged'];
-            const missing = need.filter((s) => !p.scripts || !p.scripts[s]);
-            if (missing.length) {
-              console.error('Missing build scripts: ' + missing.join(', '));
-              console.error('An upstream merge likely renamed them. Diff .github/workflows/portable-build.yml against packages/electron/package.json scripts and update the step that calls each missing script.');
-              process.exit(1);
-            }
-            console.log('All build scripts present');
-          "
+          for s in build:web-assets prepare:opencode-server verify:opencode-server prepare:ripgrep build:notifier bundle:main rebuild:native verify:opencode-server:packaged; do
+            if ! grep -qF "\"$s\"" package.json; then
+              echo "Missing build script: $s"
+              echo "An upstream merge likely renamed it. Update the step in portable-build.yml that calls '$s'."
+              exit 1
+            fi
+          done
+          echo "All build scripts present"
 
       - name: Verify Bun version
         shell: bash
@@ -92,5 +89,11 @@ jobs:
         with:
           path: |
             node_modules/node-pty/build
+            node_modules/bun-pty/build
+          key: native-${{ runner.os }}-${{ hashFiles('packages/electron/package.json') }}
+
+      - name: Cache bundled OpenCode server native packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
 
 …
