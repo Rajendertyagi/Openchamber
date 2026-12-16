@@ -1,4 +1,4 @@
-ame: Portable Build
+name: Portable Build
 
 on:
   workflow_dispatch:
