@@ -23,7 +23,7 @@ jobs:
       PLATFORM: win
       # Matches "packageManager" in repo package.json; update here when the
       # next upstream merge bumps it (check packages/electron/package.json).
-      BUN_VERSION: "1.4.5"
+      BUN_VERSION: "1.5.0"
       OPENCHAMBER_TARGET_ARCH: x64
       ELECTRON_CACHE: ${{ github.workspace }}\.cache\electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}\.cache\electron-builder
